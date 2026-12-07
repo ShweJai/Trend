@@ -6,8 +6,8 @@ The pre-built React (Vite) app in `dist/` runs in an Nginx container on **port 3
 
 | | |
 |---|---|
-| App (Kubernetes LoadBalancer) | `LB_URL` |
-| LoadBalancer ARN | `LB_ARN` |
+| App (Kubernetes LoadBalancer) | http://acb0134d2c3644b80844be4b3fc30f4d-13888d651a7dec19.elb.us-east-1.amazonaws.com:3000 |
+| LoadBalancer ARN | `arn:aws:elasticloadbalancing:us-east-1:379269295894:loadbalancer/net/acb0134d2c3644b80844be4b3fc30f4d/13888d651a7dec19` |
 | Docker Hub image | `nithishraja1611/trend` |
 | Jenkins | http://184.197.37.26:8080 (restricted to the admin IP) |
 
