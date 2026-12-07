@@ -1,0 +1,25 @@
+# kube-prometheus-stack values (Prometheus + Grafana + Alertmanager)
+grafana:
+  service:
+    type: LoadBalancer
+    port: 80
+    annotations:
+      service.beta.kubernetes.io/aws-load-balancer-type: nlb
+    # Grafana is reachable only from the admin IP
+    loadBalancerSourceRanges:
+      - 115.246.226.178/32
+  adminUser: admin
+  # adminPassword comes from --set at install time; never commit it
+prometheus:
+  prometheusSpec:
+    retention: 3d
+    resources:
+      requests:
+        cpu: 100m
+        memory: 400Mi
+alertmanager:
+  alertmanagerSpec:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi

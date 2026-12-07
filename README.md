@@ -9,7 +9,7 @@ The pre-built React (Vite) app in `dist/` runs in an Nginx container on **port 3
 | App (Kubernetes LoadBalancer) | `LB_URL` |
 | LoadBalancer ARN | `LB_ARN` |
 | Docker Hub image | `nithishraja1611/trend` |
-| Jenkins | `JENKINS_URL` |
+| Jenkins | http://184.197.37.26:8080 (restricted to the admin IP) |
 
 ## Repository layout
 
@@ -60,7 +60,7 @@ Repository `nithishraja1611/trend` (tags: build number and `latest`). The `jenki
 
 ## 4. Jenkins pipeline
 
-GitHub webhook `JENKINS_URL/github-webhook/` triggers the `trend` job on every push to `main`.
+GitHub webhook `http://184.197.37.26:8080/github-webhook/` triggers the `trend` job on every push to `main`.
 
 | Stage | What happens |
 |---|---|
@@ -80,7 +80,11 @@ aws elbv2 describe-load-balancers --query "LoadBalancers[?contains(DNSName, '<lb
 
 ## 6. Monitoring
 
-Prometheus and Grafana (open source) from the `kube-prometheus-stack` Helm chart, in namespace `monitoring`. Grafana's built-in Kubernetes dashboards show cluster, node and pod health.
+Prometheus and Grafana (open source) from the `kube-prometheus-stack` Helm chart, in namespace `monitoring` (`monitoring/values.yaml`, `monitoring/install.sh`). Grafana is exposed through its own load balancer, reachable only from the admin IP; its built-in Kubernetes dashboards show cluster, node and pod health. Container logs and metrics also go to CloudWatch through the CloudWatch Observability add-on.
+
+```bash
+GRAFANA_PASSWORD=... bash monitoring/install.sh
+```
 
 ## Screenshots
 
