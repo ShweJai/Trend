@@ -1,91 +1,94 @@
-DevOps Practice Project – Dist Directory
+# Trend – React app on AWS EKS with Terraform and Jenkins
 
-This repository contains the production-ready build files (dist folder) for DevOps practice and deployment exercises.
+The pre-built React (Vite) app in `dist/` runs in an Nginx container on **port 3000**, is built and pushed to **Docker Hub** by a **Jenkins declarative pipeline**, and is deployed to **AWS EKS** with `kubectl`. Infrastructure is defined in **Terraform**.
 
-It is intentionally structured to help learners focus on CI/CD pipelines, hosting, containerization, and infrastructure setup rather than application development.
+## Live
 
-📁 What This Repository Contains
+| | |
+|---|---|
+| App (Kubernetes LoadBalancer) | `LB_URL` |
+| LoadBalancer ARN | `LB_ARN` |
+| Docker Hub image | `nithishraja1611/trend` |
+| Jenkins | `JENKINS_URL` |
 
-dist/ – Compiled and production-ready static files
+## Repository layout
 
-HTML
+| Path | What it is |
+|---|---|
+| `dist/` | Pre-built React app |
+| `Dockerfile`, `nginx.conf` | Non-root Nginx serving `dist/` on port 3000, SPA routing, `/healthz` |
+| `.dockerignore`, `.gitignore` | Keep the image and the repo clean (no Terraform state or keys) |
+| `terraform/` | VPC, IAM, EC2 with Jenkins, EKS cluster |
+| `k8s/` | Namespace, Deployment (2 replicas, probes, limits), Service (AWS NLB) |
+| `Jenkinsfile` | Declarative pipeline: build → smoke test → push → deploy |
 
-CSS
+## 1. Docker
 
-JavaScript
+```bash
+docker build -t trend .
+docker run -d -p 3000:3000 trend
+curl http://localhost:3000/healthz   # ok
+```
 
-Assets (images, fonts, etc.)
+## 2. Terraform
 
-These files are ready to deploy to:
+```bash
+cd terraform
+cp terraform.tfvars.example terraform.tfvars   # set admin_cidr to your IP/32
+terraform init
+terraform plan
+terraform apply
+```
 
-Web servers (Nginx / Apache)
+Creates:
+- **VPC** `10.0.0.0/16`: two public subnets in two AZs, no NAT gateway (lower cost), tagged for Kubernetes load balancers.
+- **EKS** `devops-eks`: managed node group of 2 × t3.medium, control-plane logs (api, audit, authenticator) to CloudWatch, add-ons (VPC CNI, CoreDNS, kube-proxy, Pod Identity, metrics-server, CloudWatch Observability).
+- **IAM**: the Jenkins instance role, allowed only `eks:DescribeCluster`, plus an EKS access entry so it can run `kubectl`.
+- **EC2 with Jenkins**: Ubuntu 24.04 t3.small with an Elastic IP. Boot script installs Docker, Jenkins LTS, plugins (Git, GitHub, Pipeline, Docker, Docker Pipeline, Kubernetes, Kubernetes CLI), AWS CLI, kubectl, Helm, and creates the `trend` pipeline job.
+- **Security group**: SSH only from `admin_cidr`; Jenkins UI from `admin_cidr` and GitHub webhook ranges.
 
-Cloud platforms (AWS S3, Azure Blob, GCP Storage)
+Confirm the cluster is running:
 
-Containerized environments (Docker + Nginx)
+```bash
+aws eks update-kubeconfig --region us-east-1 --name devops-eks
+kubectl get nodes
+```
 
-Kubernetes clusters
+## 3. Docker Hub
 
-CI/CD pipeline demonstrations
+Repository `nithishraja1611/trend` (tags: build number and `latest`). The `jenkins` user on the Jenkins server is logged in to Docker Hub, so no password is stored in Jenkins or in this repo.
 
-🎯 Purpose of This Repository
+## 4. Jenkins pipeline
 
-This repository is designed for:
+GitHub webhook `JENKINS_URL/github-webhook/` triggers the `trend` job on every push to `main`.
 
-DevOps beginners
+| Stage | What happens |
+|---|---|
+| Build image | `docker build` tagged with the build number and `latest` |
+| Smoke test | Runs the image and checks `/healthz` and the page title |
+| Push to Docker Hub | `docker push` both tags |
+| Deploy to EKS | `kubectl apply` namespace, deployment (image tag filled in), service; waits for the rollout |
 
-CI/CD practice
+## 5. Kubernetes
 
-Deployment pipeline testing
+`k8s/service.yaml` is `type: LoadBalancer` with an AWS **Network Load Balancer** listening on port 3000.
 
-Docker & Kubernetes deployment exercises
+```bash
+kubectl -n trend get deploy,pods,svc
+aws elbv2 describe-load-balancers --query "LoadBalancers[?contains(DNSName, '<lb-dns-prefix>')].LoadBalancerArn"
+```
 
-Web server configuration practice
+## 6. Monitoring
 
-Reverse proxy and load balancer setup
+Prometheus and Grafana (open source) from the `kube-prometheus-stack` Helm chart, in namespace `monitoring`. Grafana's built-in Kubernetes dashboards show cluster, node and pod health.
 
-The goal is to simulate real-world deployment scenarios using already built application files.
+## Screenshots
 
-❓ Why is there NO package.json?
+See [`screenshots/`](screenshots/).
 
-You may notice that this repository does not include:
+## Tear down
 
-package.json
-
-node_modules
-
-Source code (src/)
-
-Build tools configuration
-
-✅ Reason:
-
-This repository only contains the final production build output (dist), not the development source code.
-
-In a typical project:
-
-Developers write source code.
-
-The project is built using tools like:
-
-Node.js
-
-Webpack
-
-Vite
-
-React (or other frameworks)
-
-A dist/ folder is generated.
-
-Only the production build is deployed to servers.
-
-This repository represents step 4 only.
-
-Since this is already the compiled output:
-
-No dependencies are required
-
-No build process is required
-
-No package.json is needed
+```bash
+kubectl delete -f k8s/          # removes the load balancer first
+cd terraform && terraform destroy
+```

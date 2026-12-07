@@ -1,0 +1,13 @@
+.git
+.gitignore
+.dockerignore
+.github
+Dockerfile
+Jenkinsfile
+buildspec.yml
+*.md
+k8s
+terraform
+infra
+docs
+screenshots

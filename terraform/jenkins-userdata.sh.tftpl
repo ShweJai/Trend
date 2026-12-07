@@ -1,0 +1,151 @@
+#!/bin/bash
+# Jenkins server bootstrap (Ubuntu 24.04): swap, Docker, Jenkins LTS, plugins,
+# kubectl, AWS CLI, Helm, and the "trend" pipeline job.
+# The admin password is generated here and stays on the box:
+#   sudo cat /var/lib/jenkins/.admin-password
+set -euxo pipefail
+touch /var/log/jenkins-bootstrap.log && chmod 600 /var/log/jenkins-bootstrap.log
+exec > >(tee -a /var/log/jenkins-bootstrap.log) 2>&1
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a
+
+# ---- swap (Docker builds on a 2 GB box)
+if ! swapon --show | grep -q /swapfile; then
+  fallocate -l 2G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+# ---- base tools, Docker, Java
+apt-get update -y
+apt-get install -y ca-certificates curl unzip git fontconfig openjdk-21-jre
+curl -fsSL https://get.docker.com | sh
+systemctl enable --now docker
+
+# ---- AWS CLI v2
+curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+unzip -q /tmp/awscliv2.zip -d /tmp && /tmp/aws/install --update
+
+# ---- kubectl (latest stable) and Helm
+KVER=$(curl -fsSL https://dl.k8s.io/release/stable.txt)
+curl -fsSLo /usr/local/bin/kubectl "https://dl.k8s.io/release/$KVER/bin/linux/amd64/kubectl"
+chmod +x /usr/local/bin/kubectl
+curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+
+# ---- Jenkins LTS
+install -d -m 0755 /etc/apt/keyrings
+curl -fsSL https://pkg.jenkins.io/debian-stable/jenkins.io-2026.key -o /etc/apt/keyrings/jenkins-keyring.asc
+echo "deb [signed-by=/etc/apt/keyrings/jenkins-keyring.asc] https://pkg.jenkins.io/debian-stable binary/" > /etc/apt/sources.list.d/jenkins.list
+apt-get update -y
+apt-get install -y jenkins
+usermod -aG docker jenkins
+
+# Skip the setup wizard; create the admin user from a generated password
+mkdir -p /etc/systemd/system/jenkins.service.d
+cat > /etc/systemd/system/jenkins.service.d/override.conf <<'EOF'
+[Service]
+Environment="JAVA_OPTS=-Djava.awt.headless=true -Djenkins.install.runSetupWizard=false"
+EOF
+
+JH=/var/lib/jenkins
+if [ ! -f $JH/.admin-password ]; then
+  openssl rand -base64 18 | tr -d '/+=' > $JH/.admin-password
+fi
+chown jenkins:jenkins $JH/.admin-password && chmod 600 $JH/.admin-password
+mkdir -p $JH/init.groovy.d
+cat > $JH/init.groovy.d/01-admin.groovy <<'EOF'
+import jenkins.model.*
+import hudson.model.User
+import hudson.security.*
+// Runs on every start: ensures the admin user exists and its password matches the file.
+def j = Jenkins.get()
+def pw = new File('/var/lib/jenkins/.admin-password').text.trim()
+def realm = j.getSecurityRealm() instanceof HudsonPrivateSecurityRealm ? j.getSecurityRealm() : new HudsonPrivateSecurityRealm(false)
+def u = User.getById('admin', false)
+if (u == null) {
+  realm.createAccount('admin', pw)
+} else {
+  u.addProperty(HudsonPrivateSecurityRealm.Details.fromPlainPassword(pw))
+  u.save()
+}
+j.setSecurityRealm(realm)
+def strategy = new FullControlOnceLoggedInAuthorizationStrategy()
+strategy.setAllowAnonymousRead(false)
+j.setAuthorizationStrategy(strategy)
+j.save()
+EOF
+chown -R jenkins:jenkins $JH/init.groovy.d
+systemctl daemon-reload
+systemctl restart jenkins
+
+wait_jenkins() {
+  for i in $(seq 1 90); do
+    code=$(curl -s -o /dev/null -w '%%{http_code}' http://localhost:8080/login || true)
+    [ "$code" = "200" ] && return 0
+    sleep 5
+  done
+  return 1
+}
+wait_jenkins
+curl -fsSL http://localhost:8080/jnlpJars/jenkins-cli.jar -o /opt/jenkins-cli.jar
+# -auth @file keeps the password out of the process list and this log
+CLI="java -jar /opt/jenkins-cli.jar -s http://localhost:8080 -http -auth @/root/.jenkins-cli-auth"
+set +x
+echo "admin:$(cat $JH/.admin-password)" > /root/.jenkins-cli-auth && chmod 600 /root/.jenkins-cli-auth
+set -x
+
+# ---- plugins: Docker, Git, GitHub, Kubernetes, Pipeline
+$CLI install-plugin git github workflow-aggregator pipeline-stage-view \
+  docker-workflow docker-plugin kubernetes kubernetes-cli credentials-binding -deploy
+systemctl restart jenkins
+wait_jenkins
+sleep 20
+
+# ---- pipeline job: Jenkinsfile from ShweJai/Trend, built on every GitHub push
+cat > /tmp/trend-job.xml <<'EOF'
+<?xml version='1.1' encoding='UTF-8'?>
+<flow-definition plugin="workflow-job">
+  <description>Trend: build image, push to Docker Hub, deploy to EKS. Triggered by GitHub webhook on every push.</description>
+  <keepDependencies>false</keepDependencies>
+  <properties>
+    <com.coravy.hudson.plugins.github.GithubProjectProperty plugin="github">
+      <projectUrl>https://github.com/ShweJai/Trend/</projectUrl>
+      <displayName></displayName>
+    </com.coravy.hudson.plugins.github.GithubProjectProperty>
+    <org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>
+      <triggers>
+        <com.cloudbees.jenkins.GitHubPushTrigger plugin="github">
+          <spec></spec>
+        </com.cloudbees.jenkins.GitHubPushTrigger>
+      </triggers>
+    </org.jenkinsci.plugins.workflow.job.properties.PipelineTriggersJobProperty>
+  </properties>
+  <definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition" plugin="workflow-cps">
+    <scm class="hudson.plugins.git.GitSCM" plugin="git">
+      <configVersion>2</configVersion>
+      <userRemoteConfigs>
+        <hudson.plugins.git.UserRemoteConfig>
+          <url>https://github.com/ShweJai/Trend.git</url>
+        </hudson.plugins.git.UserRemoteConfig>
+      </userRemoteConfigs>
+      <branches>
+        <hudson.plugins.git.BranchSpec><name>*/main</name></hudson.plugins.git.BranchSpec>
+      </branches>
+      <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations>
+      <submoduleCfg class="empty-list"/>
+      <extensions/>
+    </scm>
+    <scriptPath>Jenkinsfile</scriptPath>
+    <lightweight>true</lightweight>
+  </definition>
+  <triggers/>
+  <disabled>false</disabled>
+</flow-definition>
+EOF
+$CLI get-job trend >/dev/null 2>&1 || $CLI create-job trend < /tmp/trend-job.xml
+
+# ---- kubeconfig for the jenkins user (cluster may still be creating; retry)
+for i in $(seq 1 60); do
+  sudo -u jenkins aws eks update-kubeconfig --region ${region} --name ${cluster_name} && break
+  sleep 30
+done
+
+echo "BOOTSTRAP DONE"
